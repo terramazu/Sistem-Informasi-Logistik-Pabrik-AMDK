@@ -253,19 +253,21 @@ def jalankan_optimasi_2e(dist_df, time_df, dict_demand, params_gurobi, p_time_li
     model.setParam("MIPFocus", mip_focus)
     
     model.optimize()
-    return model, y, W, z, X_mj, X_cust, X_jm, S, candidate_depots, factory, customer_coords, vehicles, vehicles_hilir, vehicles_hulu, M, C, K_hilir, K_sup, t_mj, t_ij, t_jm, Smk, service_time
+    
+    # PERBAIKAN PENTING: Variabel parameter biaya ditambahkan ke dalam tuple kembalian
+    return (model, y, W, z, X_mj, X_cust, X_jm, S, candidate_depots, factory, customer_coords, 
+            vehicles, vehicles_hilir, vehicles_hulu, M, C, K_hilir, K_sup, 
+            t_mj, t_ij, t_jm, Smk, service_time, fm, Ok, c_mj, c_ih, c_jm, tcpm)
 
 # ==============================================================================
 # 6. EKSEKUSI OPTIMASI & MANAJEMEN SESI (STATE MANAGEMENT)
 # ==============================================================================
 
-# Inisialisasi memori sesi jika belum ada
 if "optimasi_selesai" not in st.session_state:
     st.session_state["optimasi_selesai"] = False
 if "hasil_model" not in st.session_state:
     st.session_state["hasil_model"] = {}
 
-# Tombol hanya berfungsi sebagai PEMICU komputasi, bukan pengikat tampilan
 if st.button("🚀 PROSES OPTIMASI RUTE AMDK", type="primary", use_container_width=True):
     if uploaded_file is None:
         st.error("❌ Harap unggah file `MATRIX TUGAS AKHIR.xlsx` terlebih dahulu pada Tab Upload!")
@@ -284,15 +286,15 @@ if st.button("🚀 PROSES OPTIMASI RUTE AMDK", type="primary", use_container_wid
     with st.spinner(f"Mesin Gurobi sedang melakukan optimasi 2-Echelon (Maksimal {time_limit} detik)..."):
         start_t = perf_counter()
         try:
+            # PERBAIKAN PENTING: Menangkap fm, Ok, c_mj, c_ih, c_jm, tcpm dari fungsi solver
             (model, y, W, z, X_mj, X_cust, X_jm, S, candidate_depots, factory, customer_coords,
              vehicles, vehicles_hilir, vehicles_hulu, M, C, K_hilir, K_sup, 
-             t_mj, t_ij, t_jm, Smk, service_time) = jalankan_optimasi_2e(
+             t_mj, t_ij, t_jm, Smk, service_time, fm, Ok, c_mj, c_ih, c_jm, tcpm) = jalankan_optimasi_2e(
                 dist_df, time_df, dict_demand, params_gurobi, time_limit, siklus_hari, maks_ritase, jam_buka, jam_tutup, service_min
             )
             runtime = perf_counter() - start_t
             
             if model.Status in [GRB.OPTIMAL, GRB.TIME_LIMIT] and model.SolCount > 0:
-                # SIMPAN SELURUH HASIL KE DALAM SESSION STATE
                 st.session_state["optimasi_selesai"] = True
                 st.session_state["hasil_model"] = {
                     "obj_val": model.ObjVal,
