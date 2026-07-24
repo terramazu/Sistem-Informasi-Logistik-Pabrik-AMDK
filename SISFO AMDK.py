@@ -434,10 +434,11 @@ if st.session_state["optimasi_selesai"]:
                 if not lanjut: break
                 konsumen_rute.append(lanjut); titik_jalan = lanjut
                 
-            rute_str = f"{candidate_depots[gudang_asal]['name']} ➡️ " + " ➡️ ".join([f"{c}" for c in konsumen_rute]) + f" ➡️ {candidate_depots[gudang_asal]['name']}"
+            rute_str = f"{candidate_depots[gudang_asal]['name']} ➡️ " + " ➡️ ".join([f"{c} ({dict_demand[c]} box)" for c in konsumen_rute]) + f" ➡️ {candidate_depots[gudang_asal]['name']}"
+            total_muatan = sum(dict_demand[c] for c in konsumen_rute)
             data_rute.append({
                 "Armada": vehicles[k]['name'],
-                "Jumlah Stop": len(konsumen_rute),
+                "Total Muatan": f"{total_muatan} / {vehicles[k]['capacity']} box",
                 "Rute Perjalanan": rute_str
             })
         st.dataframe(pd.DataFrame(data_rute), use_container_width=True, hide_index=True)
@@ -453,71 +454,7 @@ if st.session_state["optimasi_selesai"]:
             {"Komponen Biaya": "Sewa Gudang Harian", "Total Biaya": f"Rp {biaya_gudang:,.0f}"},
             {"Komponen Biaya": "Biaya Tetap Armada Hilir (Harian)", "Total Biaya": f"Rp {biaya_tetap_hilir:,.0f}"},
             {"Komponen Biaya": "Biaya BBM Armada Hilir (Harian)", "Total Biaya": f"Rp {biaya_bbm_hilir:,.0f}"},
-            {"Komponen Biaya": "Amortisasi Suplai Engkel Hulu (Harian)", "Total Biaya": f"Rp {biaya_hulu_harian:,.0f}"},
+            {"Komponen Biaya": f"Amortisasi Suplai Engkel Hulu (Siklus {siklus_hari} Hari)", "Total Biaya": f"Rp {biaya_hulu_harian:,.0f}"},
             {"Komponen Biaya": "TOTAL BIAYA OPERASIONAL HARIAN EFEKTIF", "Total Biaya": f"Rp {res['obj_val']:,.0f}"}
         ])
         st.dataframe(df_rekap, use_container_width=True, hide_index=True)
-                # ==============================================================
-                # 8. TABEL JADWAL & KRONOLOGI OPERASIONAL
-                # ==============================================================
-                st.markdown("### 📋 Detail Penjadwalan & Biaya Operasional")
-                tab_gudang, tab_hilir, tab_biaya = st.tabs(["🏛️ Status Gudang & Suplai Eselon 1", "🚛 Rute & Waktu Tiba Eselon 2", "💰 Rekapitulasi Biaya"])
-                
-                with tab_gudang:
-                    df_gudang = pd.DataFrame([{
-                        "ID": m,
-                        "Nama Gudang": candidate_depots[m]['name'],
-                        "Status": "Terpilih" if m in depot_terpilih else "Tidak",
-                        "Biaya Tetap": f"Rp {candidate_depots[m]['fixed_cost']:,.0f}",
-                        "Suplai Engkel (Ritase)": f"{round(W[m, 6].X)} ritase per {siklus_hari} hari" if m in depot_terpilih else "-"
-                    } for m in M])
-                    st.dataframe(df_gudang, use_container_width=True, hide_index=True)
-                    
-                with tab_hilir:
-                    data_rute = []
-                    for k in K_hilir:
-                        gudang_asal = start_cust = None
-                        for m in M:
-                            for j in C:
-                                if X_mj[m, j, k].X > 0.5:
-                                    gudang_asal = m; start_cust = j; break
-                            if gudang_asal: break
-                        if not gudang_asal: continue
-                        
-                        konsumen_rute = [start_cust]
-                        titik_jalan = start_cust
-                        while True:
-                            lanjut = next((h for h in C if h != titik_jalan and X_cust[titik_jalan, h, k].X > 0.5), None)
-                            if not lanjut: break
-                            konsumen_rute.append(lanjut); titik_jalan = lanjut
-                            
-                        rute_str = f"{candidate_depots[gudang_asal]['name']} ➡️ " + " ➡️ ".join([f"{c} ({dict_demand[c]} box)" for c in konsumen_rute]) + f" ➡️ {candidate_depots[gudang_asal]['name']}"
-                        total_muatan = sum(dict_demand[c] for c in konsumen_rute)
-                        data_rute.append({
-                            "Armada": vehicles[k]['name'],
-                            "Total Muatan": f"{total_muatan} / {vehicles[k]['capacity']} box",
-                            "Rute Perjalanan": rute_str
-                        })
-                    st.dataframe(pd.DataFrame(data_rute), use_container_width=True, hide_index=True)
-
-                with tab_biaya:
-                    biaya_gudang = sum(fm[m] * y[m].X for m in M)
-                    biaya_tetap_hilir = sum(Ok[k] for k in K_hilir if any(X_mj[m, j, k].X > 0.5 for m in M for j in C))
-                    biaya_bbm_hilir = sum(c_mj[m, j, k] * X_mj[m, j, k].X for m in M for j in C for k in K_hilir) + sum(c_ih[i, h, k] * X_cust[i, h, k].X for i in C for h in C if i != h for k in K_hilir) + sum(c_jm[j, m, k] * X_jm[j, m, k].X for j in C for m in M for k in K_hilir)
-                    
-                    biaya_hulu_siklus = sum(vehicles_hulu[k]["fixed_cost"] * z.X + sum(tcpm[m, k] * W[m, k].X for m in M) for k in K_sup)
-                    biaya_hulu_harian = biaya_hulu_siklus / siklus_hari
-                    
-                    df_rekap = pd.DataFrame([
-                        {"Komponen Biaya": "Sewa Gudang Harian", "Total Biaya": f"Rp {biaya_gudang:,.0f}"},
-                        {"Komponen Biaya": "Biaya Tetap Armada Hilir (Harian)", "Total Biaya": f"Rp {biaya_tetap_hilir:,.0f}"},
-                        {"Komponen Biaya": "Biaya BBM Armada Hilir (Harian)", "Total Biaya": f"Rp {biaya_bbm_hilir:,.0f}"},
-                        {"Komponen Biaya": f"Amortisasi Suplai Engkel Hulu (Siklus {siklus_hari} Hari)", "Total Biaya": f"Rp {biaya_hulu_harian:,.0f}"},
-                        {"Komponen Biaya": "TOTAL BIAYA OPERASIONAL HARIAN EFEKTIF", "Total Biaya": f"Rp {model.ObjVal:,.0f}"}
-                    ])
-                    st.dataframe(df_rekap, use_container_width=True, hide_index=True)
-
-            else:
-                st.error("❌ Solusi Tidak Ditemukan (Infeasible). Periksa kembali kapasitas armada terhadap total demand atau perbesar batas waktu komputasi.")
-        except gp.GurobiError as e:
-            st.error(f"❌ Kesalahan Gurobi Engine: {e}")
