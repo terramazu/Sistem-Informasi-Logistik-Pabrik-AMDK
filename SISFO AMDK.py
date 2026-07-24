@@ -256,8 +256,16 @@ def jalankan_optimasi_2e(dist_df, time_df, dict_demand, params_gurobi, p_time_li
     return model, y, W, z, X_mj, X_cust, X_jm, S, candidate_depots, factory, customer_coords, vehicles, vehicles_hilir, vehicles_hulu, M, C, K_hilir, K_sup, t_mj, t_ij, t_jm, Smk, service_time
 
 # ==============================================================================
-# 6. EKSEKUSI OPTIMASI & HASIL
+# 6. EKSEKUSI OPTIMASI & MANAJEMEN SESI (STATE MANAGEMENT)
 # ==============================================================================
+
+# Inisialisasi memori sesi jika belum ada
+if "optimasi_selesai" not in st.session_state:
+    st.session_state["optimasi_selesai"] = False
+if "hasil_model" not in st.session_state:
+    st.session_state["hasil_model"] = {}
+
+# Tombol hanya berfungsi sebagai PEMICU komputasi, bukan pengikat tampilan
 if st.button("🚀 PROSES OPTIMASI RUTE AMDK", type="primary", use_container_width=True):
     if uploaded_file is None:
         st.error("❌ Harap unggah file `MATRIX TUGAS AKHIR.xlsx` terlebih dahulu pada Tab Upload!")
@@ -284,79 +292,171 @@ if st.button("🚀 PROSES OPTIMASI RUTE AMDK", type="primary", use_container_wid
             runtime = perf_counter() - start_t
             
             if model.Status in [GRB.OPTIMAL, GRB.TIME_LIMIT] and model.SolCount > 0:
-                st.success(f"🎉 OPTIMASI SELESAI! Waktu komputasi: {runtime:.2f} detik (MIP Gap: {model.MIPGap:.2%})")
-                
-                # Metrik KPI Utama
-                col1, col2, col3, col4 = st.columns(4)
-                col1.metric("Total Biaya Harian (Obj Val)", f"Rp {model.ObjVal:,.0f}")
-                depot_terpilih = [m for m in M if y[m].X > 0.5]
-                col2.metric("Gudang Terpilih", f"{len(depot_terpilih)} Lokasi")
-                armada_aktif = [k for k in K_hilir if any(X_mj[m, j, k].X > 0.5 for m in M for j in C)]
-                col3.metric("Armada Hilir Aktif", f"{len(armada_aktif)} Unit")
-                col4.metric("Status Engkel (Hulu)", "Aktif (Milik Sendiri)" if round(z.X)==1 else "Non-Aktif")
+                # SIMPAN SELURUH HASIL KE DALAM SESSION STATE
+                st.session_state["optimasi_selesai"] = True
+                st.session_state["hasil_model"] = {
+                    "obj_val": model.ObjVal,
+                    "mip_gap": model.MIPGap,
+                    "runtime": runtime,
+                    "y": {m: y[m].X for m in M},
+                    "W": {(m, k): W[m, k].X for m in M for k in K_sup},
+                    "z": z.X,
+                    "X_mj": {(m, j, k): X_mj[m, j, k].X for m in M for j in C for k in K_hilir},
+                    "X_cust": {(i, h, k): X_cust[i, h, k].X for i in C for h in C if i != h for k in K_hilir},
+                    "X_jm": {(j, m, k): X_jm[j, m, k].X for j in C for m in M for k in K_hilir},
+                    "candidate_depots": candidate_depots,
+                    "factory": factory,
+                    "customer_coords": customer_coords,
+                    "vehicles": vehicles,
+                    "vehicles_hilir": vehicles_hilir,
+                    "vehicles_hulu": vehicles_hulu,
+                    "M": M, "C": C, "K_hilir": K_hilir, "K_sup": K_sup,
+                    "fm": fm, "Ok": Ok, "c_mj": c_mj, "c_ih": c_ih, "c_jm": c_jm, "tcpm": tcpm
+                }
+                st.success(f"🎉 OPTIMASI SELESAI! Waktu komputasi: {runtime:.2f} detik")
+            else:
+                st.session_state["optimasi_selesai"] = False
+                st.error("❌ Solusi Tidak Ditemukan (Infeasible). Periksa kembali kapasitas armada terhadap total demand.")
+        except gp.GurobiError as e:
+            st.session_state["optimasi_selesai"] = False
+            st.error(f"❌ Kesalahan Gurobi Engine: {e}")
 
-                # ==============================================================
-                # 7. VISUALISASI PETA RUTE DISTRIBUSI (FOLIUM GIS)
-                # ==============================================================
-                st.markdown("### 🗺️ Peta Jalur Distribusi Eselon 1 & Eselon 2")
-                
-                lat_c = sum(candidate_depots[m]["coord"][0] for m in depot_terpilih)/max(1,len(depot_terpilih))
-                lon_c = sum(candidate_depots[m]["coord"][1] for m in depot_terpilih)/max(1,len(depot_terpilih))
-                
-                peta = folium.Map(location=(lat_c, lon_c), zoom_start=10, tiles='OpenStreetMap')
-                
-                # Marker Pabrik
-                folium.Marker(factory, popup="<b>PABRIK AMDK XYZ</b>", icon=folium.Icon(color='black', icon='industry', prefix='fa')).add_to(peta)
-                
-                # Marker Gudang & Jalur Eselon 1
-                for m in M:
-                    warna = 'red' if m in depot_terpilih else 'gray'
-                    label = "TERPILIH" if m in depot_terpilih else "KANDIDAT"
-                    folium.Marker(candidate_depots[m]["coord"], popup=f"<b>[{label}] {candidate_depots[m]['name']}</b>", icon=folium.Icon(color=warna, icon='warehouse', prefix='fa')).add_to(peta)
-                    if m in depot_terpilih:
-                        for k in K_sup:
-                            if W[m, k].X > 0.01:
-                                folium.PolyLine([factory, candidate_depots[m]["coord"]], color='#8B008B', weight=3, dash_array='10 5', tooltip=f"Eselon 1: {W[m,k].X:.0f} ritase/{siklus_hari}hr").add_to(peta)
+# ==============================================================================
+# 7. RENDER OUTPUT BERDASARKAN MEMORI SESI (TIDAK AKAN HILANG SAAT RERUN)
+# ==============================================================================
+if st.session_state["optimasi_selesai"]:
+    # Ekstraksi data dari session state
+    res = st.session_state["hasil_model"]
+    M = res["M"]
+    C = res["C"]
+    K_hilir = res["K_hilir"]
+    K_sup = res["K_sup"]
+    candidate_depots = res["candidate_depots"]
+    vehicles = res["vehicles"]
+    
+    st.divider()
+    st.markdown(f"### 📊 Hasil Optimasi Rute (MIP Gap: {res['mip_gap']:.2%})")
+    
+    # Metrik KPI Utama
+    col1, col2, col3, col4 = st.columns(4)
+    col1.metric("Total Biaya Harian (Obj Val)", f"Rp {res['obj_val']:,.0f}")
+    depot_terpilih = [m for m in M if res["y"][m] > 0.5]
+    col2.metric("Gudang Terpilih", f"{len(depot_terpilih)} Lokasi")
+    armada_aktif = [k for k in K_hilir if any(res["X_mj"][m, j, k] > 0.5 for m in M for j in C)]
+    col3.metric("Armada Hilir Aktif", f"{len(armada_aktif)} Unit")
+    col4.metric("Status Engkel (Hulu)", "Aktif (Milik Sendiri)" if round(res["z"])==1 else "Non-Aktif")
 
-                # Rute Armada Hilir
-                warna_k = {1:'#0000FF', 2:'#008000', 3:'#FF6600', 4:'#CC00CC', 5:'#FF0000'}
-                for k in K_hilir:
-                    gudang_asal = start_cust = None
-                    for m in M:
-                        for j in C:
-                            if X_mj[m, j, k].X > 0.5:
-                                gudang_asal = m; start_cust = j; break
-                        if gudang_asal: break
-                    if not gudang_asal: continue
-                    
-                    koord_gudang = candidate_depots[gudang_asal]["coord"]
-                    konsumen_rute = [start_cust]
-                    titik_jalan = start_cust
-                    while True:
-                        titik_lanjut = next((h for h in C if h != titik_jalan and X_cust[titik_jalan, h, k].X > 0.5), None)
-                        if not titik_lanjut: break
-                        konsumen_rute.append(titik_lanjut); titik_jalan = titik_lanjut
-                    
-                    rute_koord = [koord_gudang]
-                    for urutan, cust in enumerate(konsumen_rute, 1):
-                        rute_koord.append(customer_coords[cust])
-                        ikon = BeautifyIcon(icon_shape='marker', number=urutan, border_color=warna_k[k], text_color=warna_k[k], inner_icon_style='margin-top:0;font-size:13px;font-weight:bold;')
-                        folium.Marker(customer_coords[cust], popup=f"<b>Stop {urutan}: {cust}</b><br>Armada: {vehicles[k]['name']}<br>Demand: {dict_demand[cust]} box", tooltip=f"Stop {urutan}: {cust}", icon=ikon).add_to(peta)
-                    rute_koord.append(koord_gudang)
-                    folium.PolyLine(rute_koord, color=warna_k[k], weight=4, opacity=0.8, tooltip=f"Armada {k}: {vehicles[k]['name']}").add_to(peta)
+    # Visualisasi Peta
+    st.markdown("### 🗺️ Peta Jalur Distribusi Eselon 1 & Eselon 2")
+    lat_c = sum(candidate_depots[m]["coord"][0] for m in depot_terpilih)/max(1,len(depot_terpilih))
+    lon_c = sum(candidate_depots[m]["coord"][1] for m in depot_terpilih)/max(1,len(depot_terpilih))
+    
+    peta = folium.Map(location=(lat_c, lon_c), zoom_start=10, tiles='OpenStreetMap')
+    folium.Marker(res["factory"], popup="<b>PABRIK AMDK XYZ</b>", icon=folium.Icon(color='black', icon='industry', prefix='fa')).add_to(peta)
+    
+    for m in M:
+        warna = 'red' if m in depot_terpilih else 'gray'
+        label = "TERPILIH" if m in depot_terpilih else "KANDIDAT"
+        folium.Marker(candidate_depots[m]["coord"], popup=f"<b>[{label}] {candidate_depots[m]['name']}</b>", icon=folium.Icon(color=warna, icon='warehouse', prefix='fa')).add_to(peta)
+        if m in depot_terpilih:
+            for k in K_sup:
+                if res["W"][m, k] > 0.01:
+                    folium.PolyLine([res["factory"], candidate_depots[m]["coord"]], color='#8B008B', weight=3, dash_array='10 5', tooltip=f"Eselon 1: {res['W'][m,k]:.0f} ritase").add_to(peta)
 
-                st_folium(peta, width=1200, height=550)
+    warna_k = {1:'#0000FF', 2:'#008000', 3:'#FF6600', 4:'#CC00CC', 5:'#FF0000'}
+    for k in K_hilir:
+        gudang_asal = start_cust = None
+        for m in M:
+            for j in C:
+                if res["X_mj"][m, j, k] > 0.5:
+                    gudang_asal = m; start_cust = j; break
+            if gudang_asal: break
+        if not gudang_asal: continue
+        
+        koord_gudang = candidate_depots[gudang_asal]["coord"]
+        konsumen_rute = [start_cust]
+        titik_jalan = start_cust
+        while True:
+            titik_lanjut = next((h for h in C if h != titik_jalan and res["X_cust"][titik_jalan, h, k] > 0.5), None)
+            if not titik_lanjut: break
+            konsumen_rute.append(titik_lanjut); titik_jalan = titik_lanjut
+        
+        rute_koord = [koord_gudang]
+        for urutan, cust in enumerate(konsumen_rute, 1):
+            rute_koord.append(res["customer_coords"][cust])
+            ikon = BeautifyIcon(icon_shape='marker', number=urutan, border_color=warna_k[k], text_color=warna_k[k], inner_icon_style='margin-top:0;font-size:13px;font-weight:bold;')
+            folium.Marker(res["customer_coords"][cust], popup=f"<b>Stop {urutan}: {cust}</b><br>Armada: {vehicles[k]['name']}", tooltip=f"Stop {urutan}: {cust}", icon=ikon).add_to(peta)
+        rute_koord.append(koord_gudang)
+        folium.PolyLine(rute_koord, color=warna_k[k], weight=4, opacity=0.8, tooltip=f"Armada {k}: {vehicles[k]['name']}").add_to(peta)
+
+    # PERHATIKAN PENAMBAHAN returned_objects=[] DI SINI:
+    st_folium(peta, width=1200, height=550, returned_objects=[])
+    
+    # Download Peta HTML
+    buf_html = io.BytesIO()
+    peta.save(buf_html, close_file=False)
+    st.download_button(
+        label="📥 Download Peta Rute Distribusi (HTML)",
+        data=buf_html.getvalue(),
+        file_name="Peta_Rute_AMDK_2Echelon.html",
+        mime="text/html"
+    )
+
+    # Tabel Jadwal & Biaya
+    st.markdown("### 📋 Detail Penjadwalan & Biaya Operasional")
+    tab_gudang, tab_hilir, tab_biaya = st.tabs(["🏛️ Status Gudang & Suplai Eselon 1", "🚛 Rute & Waktu Tiba Eselon 2", "💰 Rekapitulasi Biaya"])
+    
+    with tab_gudang:
+        df_gudang = pd.DataFrame([{
+            "ID": m,
+            "Nama Gudang": candidate_depots[m]['name'],
+            "Status": "Terpilih" if m in depot_terpilih else "Tidak",
+            "Biaya Tetap": f"Rp {candidate_depots[m]['fixed_cost']:,.0f}",
+            "Suplai Engkel": f"{round(res['W'][m, 6])} ritase per siklus" if m in depot_terpilih else "-"
+        } for m in M])
+        st.dataframe(df_gudang, use_container_width=True, hide_index=True)
+        
+    with tab_hilir:
+        data_rute = []
+        for k in K_hilir:
+            gudang_asal = start_cust = None
+            for m in M:
+                for j in C:
+                    if res["X_mj"][m, j, k] > 0.5:
+                        gudang_asal = m; start_cust = j; break
+                if gudang_asal: break
+            if not gudang_asal: continue
+            
+            konsumen_rute = [start_cust]
+            titik_jalan = start_cust
+            while True:
+                lanjut = next((h for h in C if h != titik_jalan and res["X_cust"][titik_jalan, h, k] > 0.5), None)
+                if not lanjut: break
+                konsumen_rute.append(lanjut); titik_jalan = lanjut
                 
-                # Download Peta HTML
-                buf_html = io.BytesIO()
-                peta.save(buf_html, close_file=False)
-                st.download_button(
-                    label="📥 Download Peta Rute Distribusi (HTML)",
-                    data=buf_html.getvalue(),
-                    file_name="Peta_Rute_AMDK_2Echelon.html",
-                    mime="text/html"
-                )
+            rute_str = f"{candidate_depots[gudang_asal]['name']} ➡️ " + " ➡️ ".join([f"{c}" for c in konsumen_rute]) + f" ➡️ {candidate_depots[gudang_asal]['name']}"
+            data_rute.append({
+                "Armada": vehicles[k]['name'],
+                "Jumlah Stop": len(konsumen_rute),
+                "Rute Perjalanan": rute_str
+            })
+        st.dataframe(pd.DataFrame(data_rute), use_container_width=True, hide_index=True)
 
+    with tab_biaya:
+        biaya_gudang = sum(res["fm"][m] * res["y"][m] for m in M)
+        biaya_tetap_hilir = sum(res["Ok"][k] for k in K_hilir if any(res["X_mj"][m, j, k] > 0.5 for m in M for j in C))
+        biaya_bbm_hilir = sum(res["c_mj"][m, j, k] * res["X_mj"][m, j, k] for m in M for j in C for k in K_hilir) + sum(res["c_ih"][i, h, k] * res["X_cust"][i, h, k] for i in C for h in C if i != h for k in K_hilir) + sum(res["c_jm"][j, m, k] * res["X_jm"][j, m, k] for j in C for m in M for k in K_hilir)
+        biaya_hulu_siklus = sum(res["vehicles_hulu"][k]["fixed_cost"] * res["z"] + sum(res["tcpm"][m, k] * res["W"][m, k] for m in M) for k in K_sup)
+        biaya_hulu_harian = biaya_hulu_siklus / siklus_hari
+        
+        df_rekap = pd.DataFrame([
+            {"Komponen Biaya": "Sewa Gudang Harian", "Total Biaya": f"Rp {biaya_gudang:,.0f}"},
+            {"Komponen Biaya": "Biaya Tetap Armada Hilir (Harian)", "Total Biaya": f"Rp {biaya_tetap_hilir:,.0f}"},
+            {"Komponen Biaya": "Biaya BBM Armada Hilir (Harian)", "Total Biaya": f"Rp {biaya_bbm_hilir:,.0f}"},
+            {"Komponen Biaya": "Amortisasi Suplai Engkel Hulu (Harian)", "Total Biaya": f"Rp {biaya_hulu_harian:,.0f}"},
+            {"Komponen Biaya": "TOTAL BIAYA OPERASIONAL HARIAN EFEKTIF", "Total Biaya": f"Rp {res['obj_val']:,.0f}"}
+        ])
+        st.dataframe(df_rekap, use_container_width=True, hide_index=True)
                 # ==============================================================
                 # 8. TABEL JADWAL & KRONOLOGI OPERASIONAL
                 # ==============================================================
