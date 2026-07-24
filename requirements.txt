@@ -1,0 +1,8 @@
+streamlit
+streamlit-folium
+gurobipy
+pandas
+numpy
+folium
+openpyxl
+matplotlib
